@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chat</title>
+<style>
+:root{color-scheme:light dark;--bg:#eef3f1;--panel:#fff;--ink:#14231f;--line:#c9d6d1;--accent:#0f6b5c}
+@media(prefers-color-scheme:dark){:root{--bg:#101a18;--panel:#182522;--ink:#e6efec;--line:#2d423d;--accent:#2b8f7c}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,sans-serif}
+input,button{font:inherit;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--ink);min-width:0}
+button{cursor:pointer}
+.main{background:var(--accent);color:#fff;border-color:var(--accent)}
+[hidden]{display:none!important}
+#auth{max-width:320px;margin:15vh auto;display:grid;gap:10px;padding:0 16px}
+#app{display:flex;height:100dvh}
+aside{width:190px;border-right:1px solid var(--line);padding:10px;overflow:auto}
+aside button{display:block;width:100%;text-align:left;margin-bottom:6px}
+aside input{width:100%}
+section{flex:1;display:flex;flex-direction:column;min-width:0;padding:10px}
+#log{flex:1;overflow:auto}
+#log p{background:var(--panel);padding:6px 10px;border-radius:8px;width:fit-content;max-width:80%;margin:6px 0;overflow-wrap:anywhere}
+#log p.me{margin-left:auto;border:1px solid var(--accent)}
+#typing{height:1.5em;font-size:13px}
+#send{display:flex;gap:6px}
+#text{flex:1}
+</style>
+</head>
+<body>
+<form id="auth">
+  <h1 id="heading">Log in</h1>
+  <input id="user" placeholder="Username" required>
+  <input id="pass" type="password" placeholder="Password (6+ characters)" required>
+  <button class="main" id="go">Log in</button>
+  <button type="button" id="switch">New here? Sign up</button>
+  <div id="error" role="alert"></div>
+</form>
+
+<div id="app" hidden>
+  <aside>
+    <b id="whoami"></b>
+    <form id="join"><p>Groups</p><input id="group" placeholder="Join group, Enter"></form>
+    <div id="groups"></div>
+    <p>Online</p>
+    <div id="users"></div>
+  </aside>
+  <section>
+    <b id="title"></b>
+    <div id="log"></div>
+    <div id="typing"></div>
+    <form id="send"><input id="text" placeholder="Message" autocomplete="off" maxlength="1000"><button class="main">Send</button></form>
+  </section>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+let ws, me, current = "#general", groups = ["#general"], typingTimer, lastTyping = 0;
+const unread = new Set();
+
+let mode = "login";
+$("switch").onclick = () => {
+  mode = mode === "login" ? "register" : "login";
+  $("heading").textContent = $("go").textContent = mode === "login" ? "Log in" : "Sign up";
+  $("switch").textContent = mode === "login" ? "New here? Sign up" : "Have an account? Log in";
+  $("error").textContent = "";
+};
+
+$("auth").onsubmit = async e => {
+  e.preventDefault();
+  const res = await fetch("/" + mode, {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({username: $("user").value, password: $("pass").value})
+  });
+  const data = await res.json();
+  if (!res.ok) return $("error").textContent = typeof data.detail === "string" ? data.detail : "Check your details";
+  me = data.username;
+  connect(data.token);
+};
+
+function connect(token) {
+  ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
+  ws.onopen = () => {
+    ws.send(JSON.stringify({token}));
+    $("auth").hidden = true;
+    $("app").hidden = false;
+    $("whoami").textContent = me;
+    openChat(current);
+  };
+  ws.onmessage = e => {
+    const d = JSON.parse(e.data);
+    if (d.type === "online") return showUsers(d.users);
+    if (d.chat.startsWith("@") && d.type === "message" && d.chat !== current) {
+      unread.add(d.chat);
+      showUsers(lastUsers);
+    }
+    if (d.chat !== current) return;
+    if (d.type === "history") { $("log").textContent = ""; d.items.forEach(add); }
+    if (d.type === "message") { add(d); $("typing").textContent = ""; }
+    if (d.type === "typing" && d.sender !== me) {
+      $("typing").textContent = d.sender + " is typing...";
+      clearTimeout(typingTimer);
+      typingTimer = setTimeout(() => $("typing").textContent = "", 1500);
+    }
+  };
+  ws.onclose = () => $("title").textContent = "Disconnected. Refresh and log in again.";
+}
+
+const send = data => ws.send(JSON.stringify(data));
+
+function add(m) {
+  const p = document.createElement("p");
+  // textContent stops people injecting HTML into the page
+  p.textContent = m.sender + ": " + m.body;
+  if (m.sender === me) p.className = "me";
+  $("log").append(p);
+  $("log").scrollTop = $("log").scrollHeight;
+}
+
+function chatButton(chat, label) {
+  const b = document.createElement("button");
+  b.textContent = label + (unread.has(chat) ? " (new)" : "");
+  b.onclick = () => openChat(chat);
+  return b;
+}
+
+let lastUsers = [];
+function showUsers(users) {
+  lastUsers = users;
+  const names = new Set(users.filter(u => u !== me));
+  unread.forEach(c => names.add(c.slice(1)));
+  $("users").replaceChildren(...[...names].map(u => chatButton("@" + u, u)));
+  $("groups").replaceChildren(...groups.map(g => chatButton(g, g)));
+}
+
+function openChat(chat) {
+  current = chat;
+  unread.delete(chat);
+  $("title").textContent = chat;
+  $("log").textContent = "";
+  $("typing").textContent = "";
+  showUsers(lastUsers);
+  send({type: "history", to: chat});
+}
+
+$("join").onsubmit = e => {
+  e.preventDefault();
+  const name = "#" + $("group").value.trim().toLowerCase();
+  if (!/^#[a-z0-9_]{1,20}$/.test(name)) return;
+  if (!groups.includes(name)) groups.push(name);
+  $("group").value = "";
+  openChat(name);
+};
+
+$("text").oninput = () => {
+  if (Date.now() - lastTyping > 1000) { send({type: "typing", to: current}); lastTyping = Date.now(); }
+};
+
+$("send").onsubmit = e => {
+  e.preventDefault();
+  const body = $("text").value.trim();
+  if (body) send({type: "message", to: current, body});
+  $("text").value = "";
+};
+</script>
+</body>
+</html>
